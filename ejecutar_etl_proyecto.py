@@ -5,10 +5,10 @@ from sqlalchemy import create_engine
 from decimal import Decimal
 
 # -------------------------------------------------------------------------
-# CONFIGURACIÓN DE CONEXIÓN
+# CONFIGURACIÓN DE CONEXIÓN CRÍTICA (POSTGRESQL EN LA NUBE)
 # -------------------------------------------------------------------------
-# Cambia 'usuario', 'password' y 'localhost' por tus credenciales reales
-DB_CONNECTION_STR = 'mysql+pymysql://root:Aranita4525@localhost/Gestion_Proyectos'
+# Se cambia la configuración de MySQL local a PostgreSQL en la nube (Render)
+DB_CONNECTION_STR = 'postgresql+psycopg2://dssuser:yuPOhZsYGqzgYhivaHp694nPZjZE052c@dpg-d4ke8a2li9vc73dn3a20-a:5432/gestion_proyectos_y5jj'
 db_connection = create_engine(DB_CONNECTION_STR)
 
 # Cantidad de datos de prueba a generar
@@ -21,11 +21,17 @@ print("--- INICIANDO PROCESO ETL ---")
 # -------------------------------------------------------------------------
 # Traemos los IDs existentes para asegurar integridad referencial
 print("1. Extrayendo IDs de dimensiones...")
-ids_proyectos = pd.read_sql("SELECT ID_Proyecto FROM DimProyecto", db_connection)['ID_Proyecto'].tolist()
-ids_empleados = pd.read_sql("SELECT ID_Empleado FROM DimEmpleado", db_connection)['ID_Empleado'].tolist()
-ids_tareas = pd.read_sql("SELECT ID_Tarea FROM DimTarea", db_connection)['ID_Tarea'].tolist()
-# Traemos tarifas completas para cálculo de costos
-df_tarifas = pd.read_sql("SELECT ID_Empleado_Tarifa_Hora, Tarifa_Hora FROM DimEmpleado_Tarifa_Hora", db_connection)
+# ADVERTENCIA: La conexión a la DB remota puede ser lenta o fallar si las tablas no existen
+try:
+    ids_proyectos = pd.read_sql("SELECT ID_Proyecto FROM DimProyecto", db_connection)['ID_Proyecto'].tolist()
+    ids_empleados = pd.read_sql("SELECT ID_Empleado FROM DimEmpleado", db_connection)['ID_Empleado'].tolist()
+    ids_tareas = pd.read_sql("SELECT ID_Tarea FROM DimTarea", db_connection)['ID_Tarea'].tolist()
+    df_tarifas = pd.read_sql("SELECT ID_Empleado_Tarifa_Hora, Tarifa_Hora FROM DimEmpleado_Tarifa_Hora", db_connection)
+except Exception as e:
+    print(f"ERROR: Falló la extracción inicial. Asegúrese de que las tablas estén creadas en PostgreSQL. Detalle: {e}")
+    # Abortar la ejecución si no podemos obtener los IDs
+    exit()
+
 
 # -------------------------------------------------------------------------
 # 2. TRANSFORMACIÓN Y GENERACIÓN (Lógica de Negocio Kimball)
@@ -65,29 +71,17 @@ for _ in range(NUM_REGISTROS):
     horas_plan = random.randint(2, 8)
     
     # Factor de desempeño: 
-    # < 1.0: Eficiente (menos tiempo del planeado)
-    # > 1.0: Ineficiente (más tiempo del planeado, ej. bugs)
     factor_realidad = random.uniform(0.5, 1.5) 
     horas_reales = round(horas_plan * factor_realidad, 2)
     
     # Porcentaje de avance real logrado hoy (0.1 a 1.0)
     avance_pct = random.uniform(0.1, 1.0)
 
-    # --- C. Cálculos de KPIs (Según Documentación Datawarehouse) ---
-    # Costo Real = Horas Reales * Tarifa
+    # --- C. Cálculos de KPIs (EVM) ---
     costo_real = round(horas_reales * valor_tarifa, 2)
-    
-    # PV (Planned Value): Valor presupuestado del trabajo programado
     pv = round(horas_plan * valor_tarifa, 2)
-    
-    # EV (Earned Value): Valor del trabajo realmente ejecutado
     ev = round(pv * avance_pct, 2)
-    
-    # SV (Schedule Variance): EV - PV
-    # Si es negativo, vamos retrasados. Si es positivo, adelantados.
     sv = round(ev - pv, 2)
-    
-    # Variación de Esfuerzo (Horas)
     var_esfuerzo = round(horas_reales - horas_plan, 2)
 
     # --- D. Construcción de la Fila ---
@@ -109,17 +103,17 @@ for _ in range(NUM_REGISTROS):
         'Variacion_Esfuerzo': var_esfuerzo,
         
         # Dummies para completar FKs obligatorias (Valores aleatorios simples)
-        'ID_Proyecto_Estado': random.randint(1, 5),
-        'ID_Proyecto_Tipo': random.randint(1, 4),
-        'ID_Empleado_Rol': random.randint(1, 6),
-        'ID_Empleado_Area': random.randint(1, 5),
-        'ID_Empleado_Perfil': random.randint(1, 4),
-        'ID_Tarea_Tipo': random.randint(1, 6),
-        'ID_Tarea_Estado': random.randint(1, 4),
-        'ID_Tarea_Horas_Planificadas': random.randint(1, 6),
-        'ID_Proyecto_Metodologia': random.randint(1, 6),
+        'ID_Proyecto_Estado': random.randint(1, 5) if random.randint(1, 5) >= 1 else None, # Aseguramos no NULL si hay FK
+        'ID_Proyecto_Tipo': random.randint(1, 4) if random.randint(1, 4) >= 1 else None,
+        'ID_Empleado_Rol': random.randint(1, 6) if random.randint(1, 6) >= 1 else None,
+        'ID_Empleado_Area': random.randint(1, 5) if random.randint(1, 5) >= 1 else None,
+        'ID_Empleado_Perfil': random.randint(1, 4) if random.randint(1, 4) >= 1 else None,
+        'ID_Tarea_Tipo': random.randint(1, 6) if random.randint(1, 6) >= 1 else None,
+        'ID_Tarea_Estado': random.randint(1, 4) if random.randint(1, 4) >= 1 else None,
+        'ID_Tarea_Horas_Planificadas': random.randint(1, 6) if random.randint(1, 6) >= 1 else None,
+        'ID_Proyecto_Metodologia': random.randint(1, 6) if random.randint(1, 6) >= 1 else None,
         
-        # IDs por defecto (Dummy '1') para simplificar Sprints/Historias en este ejemplo masivo
+        # IDs por defecto (Dummy '1' o un valor bajo) para simplificar Sprints/Historias
         'ID_Sprint': 1,
         'ID_Fecha_Inicio_Sprint': 1,
         'ID_Fecha_Fin_Sprint': 1,
@@ -137,11 +131,12 @@ df_fact = pd.DataFrame(data_rows)
 # -------------------------------------------------------------------------
 # 3. CARGA (LOAD)
 # -------------------------------------------------------------------------
-print(f"3. Cargando datos en MySQL ({len(df_fact)} filas)...")
+print(f"3. Cargando datos en PostgreSQL ({len(df_fact)} filas)...")
 
 # 'if_exists="append"' agrega los datos sin borrar la tabla
 try:
-    df_fact.to_sql('Fact_Gestion_Proyecto', con=db_connection, if_exists='append', index=False)
+    # Nota: Los nombres de tablas y columnas se guardarán en minúsculas en PostgreSQL
+    df_fact.to_sql('fact_gestion_proyecto', con=db_connection, if_exists='append', index=False)
     print("--- ÉXITO: Carga completada correctamente ---")
 except Exception as e:
     print(f"--- ERROR: Falló la carga: {e}")
